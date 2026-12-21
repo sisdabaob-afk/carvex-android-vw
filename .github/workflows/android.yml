@@ -104,7 +104,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  # 一个 flavor 一个 job：各自拿到独立的 runner 和 4 个核，五个品牌真并行。
+  # 一个 flavor 一个 job：各自拿到独立的 runner 和 4 个核，仅构建小米版本。
   # 单 job 里也能并行（--parallel，且开启 configuration cache 后同一 subproject 内的
   # 任务也会并行），但并行度受这台 runner 的核数限制，五个 flavor 的 lint 与 R8 打包
   # 仍然要排队；拆成独立 job 才拿得到额外的核。
@@ -118,10 +118,6 @@ jobs:
       matrix:
         include:
           - brand: xiaomi
-          - brand: oppo
-          - brand: vivo
-          - brand: samsung
-          - brand: honor
     env:
       BUILD_NUMBER: ${{ github.run_number }}
       COMMIT_SHA: ${{ github.sha }}
@@ -267,8 +263,8 @@ jobs:
           shopt -s nullglob
           cd artifacts
           APKS=(*.apk)
-          if [[ ${#APKS[@]} -ne 5 ]]; then
-            echo "应有 5 个品牌的 APK，实际 ${#APKS[@]} 个：${APKS[*]:-<none>}" >&2
+          if [[ ${#APKS[@]} -ne 1 ]]; then
+            echo "应有 1 个小米 APK，实际 ${#APKS[@]} 个：${APKS[*]:-<none>}" >&2
             exit 1
           fi
           cat build-info-*.txt > build-info.txt
@@ -284,7 +280,7 @@ jobs:
             echo ''
             cat build-info.txt
             echo ''
-            echo "五个品牌的 APK 同时打包在 \`${BUNDLE}\` 中。"
+            echo "小米 APK 打包在 \`${BUNDLE}\` 中。"
           } >> "$GITHUB_STEP_SUMMARY"
           ls -lh
       - name: Publish downloadable experimental build

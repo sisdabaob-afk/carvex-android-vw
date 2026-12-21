@@ -157,6 +157,9 @@ object Bootstrap {
             val remaining=java.util.concurrent.atomic.AtomicInteger(
                 listeners.size+(if(outboundCandidates.isNotEmpty())1 else 0))
             val errors=java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+            val socketSequence=java.util.concurrent.atomic.AtomicInteger(0)
+            val socketIds=java.util.Collections.synchronizedMap(java.util.IdentityHashMap<BluetoothSocket,Int>())
+            fun socketId(socket:BluetoothSocket):Int = synchronized(socketIds){socketIds.getOrPut(socket){socketSequence.incrementAndGet()}}
             fun failed(direction:String,t:Exception){
                 if(stopping.get()||winner.isCompleted)return
                 errors.add(t);log("${"RFCOMM "}${direction}${" failed before iAP: "}"+t.javaClass.simpleName+" "+(t.message?:""))
@@ -168,16 +171,17 @@ object Bootstrap {
             }
             fun select(socket:BluetoothSocket,direction:String){
                 activeOutbound.compareAndSet(socket,null)
+                val id=socketId(socket)
                 if(stopping.get()||!winnerSocket.compareAndSet(null,socket)){
-                    // 另一条方向也连上了（以前只 release、不记录）：这决定了"双方各持一条连接"这种
-                    // 可能是否存在，而它正是 iAP 同步帧序错配的可疑成因之一。
-                    log("RFCOMM other direction also connected; releasing it, initiator="+direction)
+                    log("RFCOMM socket#"+id+" outcome=released direction="+direction+" reason=another_socket_selected")
                     r.release(socket);return
                 }
                 if(!winner.complete(socket)){
-                    winnerSocket.compareAndSet(socket,null);r.release(socket);return
+                    winnerSocket.compareAndSet(socket,null)
+                    log("RFCOMM socket#"+id+" outcome=released direction="+direction+" reason=winner_completion_rejected")
+                    r.release(socket);return
                 }
-                log("${"RFCOMM selected initiator="}${direction}${"; peer matched; only this socket enters iAP"}")
+                log("RFCOMM socket#"+id+" outcome=selected direction="+direction+" remote="+runCatching{socket.remoteDevice.address}.getOrDefault("unknown"))
                 trace(direction,"RFCOMM","selected","peer_matched")
             }
             val workers=mutableListOf<Job>()
@@ -192,7 +196,10 @@ object Bootstrap {
                                 while(isActive&&!stopping.get()&&!winner.isCompleted){
                                     val left=until-android.os.SystemClock.elapsedRealtime()
                                     if(left<=0)throw java.net.SocketTimeoutException("Selected peer RFCOMM listen deadline ("+direction+")")
+                                    val acceptStarted=android.os.SystemClock.elapsedRealtime()
                                     val socket=server.accept(left.toInt())
+                                    val id=socketId(socket)
+                                    log("RFCOMM socket#"+id+" connected direction=inbound-"+direction+" establishMs="+(android.os.SystemClock.elapsedRealtime()-acceptStarted)+" remote="+socket.remoteDevice.address)
                                     if(socket.remoteDevice.address!=o.target){
                                         runCatching{socket.close()};log("Rejected unsolicited Bluetooth peer on "+direction);continue
                                     }
@@ -226,7 +233,9 @@ object Bootstrap {
                             trace("tx",direction,"attempt",candidate.basis.name)
                             val deadlineJob=launch{delay(20_000);if(winnerSocket.get()!==socket)runCatching{socket.close()}}
                             try{
+                                val connectStarted=android.os.SystemClock.elapsedRealtime()
                                 socket.connect()
+                                log("RFCOMM socket#"+socketId(socket)+" connected direction=outbound-"+direction+" establishMs="+(android.os.SystemClock.elapsedRealtime()-connectStarted)+" remote="+socket.remoteDevice.address+" basis="+candidate.basis)
                                 deadlineJob.cancel()
                                 if(!isActive||stopping.get()){r.release(socket);return@launch}
                                 select(socket,direction);return@launch
