@@ -104,24 +104,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  # 一个 flavor 一个 job：各自拿到独立的 runner 和 4 个核，五个品牌真并行。
-  # 单 job 里也能并行（--parallel，且开启 configuration cache 后同一 subproject 内的
-  # 任务也会并行），但并行度受这台 runner 的核数限制，五个 flavor 的 lint 与 R8 打包
-  # 仍然要排队；拆成独立 job 才拿得到额外的核。
+  # 当前项目只构建小米 flavor，避免为不参与本车测试的品牌消耗 CI 时间。
   apk:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     name: apk (${{ matrix.brand }})
     strategy:
-      # 一个品牌失败不取消其它品牌，便于一次看全所有问题。
       fail-fast: false
       matrix:
         include:
           - brand: xiaomi
-          - brand: oppo
-          - brand: vivo
-          - brand: samsung
-          - brand: honor
     env:
       BUILD_NUMBER: ${{ github.run_number }}
       COMMIT_SHA: ${{ github.sha }}
