@@ -59,6 +59,27 @@ class IapLinkSynchronizationTest {
         override fun close(){link.close();phoneInput.close();carInput.close();executor.shutdownNow()}
     }
 
+    /** The VW capture shows the phone sending Detect immediately after RFCOMM attach,
+     *  followed by the accessory's SYN. Verify that initiator ordering without waiting
+     *  for the two-second idle fallback. */
+    @Test(timeout=6000) fun initiatorCanSendDetectionImmediatelyAndAcceptAccessorySyn(){
+        Peer().use{peer->
+            val started=peer.executor.submit{
+                peer.link.start(allowDirectSyn=true,sendDetectImmediately=true)
+            }
+            val detection=ByteArray(6){peer.carInput.read().toByte()}
+            assertArrayEquals(IapWire.detection,detection)
+            peer.put(IapWire.Frame(0x80,254,0,0,sync()))
+            val response=IapWire.read(peer.carInput)
+            assertEquals(0xc0,response.flags)
+            assertEquals(254,response.ack)
+            peer.put(IapWire.Frame(0x40,254,response.seq,0,byteArrayOf()))
+            started.get(3,TimeUnit.SECONDS)
+            assertEquals(1,peer.link.generation)
+            assertTrue(peer.failures.isEmpty())
+        }
+    }
+
     /** Pending ResendSYNACK uses active default retries=30, not the uncommitted
      * proposal's retries=2. Timer and duplicate-triggered sends share that budget. */
     @Test(timeout=6000) fun repeatedIdenticalSynIsAnsweredUntilTheActiveRetryBudgetIsSpent(){
