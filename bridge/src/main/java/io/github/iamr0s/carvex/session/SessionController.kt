@@ -566,7 +566,7 @@ class SessionController(
                 else failure(error)
             })
             val link=r.own(IapLink(bt.inputStream,bt.outputStream,{BridgeStore.log(id,it)},{sourceFailure.get().invoke(it)}))
-            phase(Stage.DETECT,25000){link.start(allowDirectSyn=true)}
+            phase(Stage.DETECT,25000){link.start(allowDirectSyn=true,sendDetectImmediately=true)}
             val identity=PairStore(context).identity()
             val networkHandoff=r.own(IapNetworkHandoff(link.generation,link.linkEpoch,o.experiment,
                 {attemptJob.isActive&&!ended.get()&&!failed.isCompleted&&

@@ -323,9 +323,18 @@ class IapLink(input:InputStream, private val output:OutputStream,
             }
         }
     }
-    fun start(allowDirectSyn:Boolean=false, detectOnIdle:Boolean=true) {
+    fun start(allowDirectSyn:Boolean=false, detectOnIdle:Boolean=true,
+              sendDetectImmediately:Boolean=false) {
         check(started.compareAndSet(false,true)){"iAP link already started"}
+        // The phone is the iAP2 initiator in the captured VW session: it sends
+        // Detect immediately after RFCOMM attach, then the accessory sends SYN.
+        // Keep the legacy idle fallback for callers that do not opt into this mode.
+        if(sendDetectImmediately)idleDetectSent.set(true)
         armHandshakeDeadlines(detectOnIdle)
+        if(sendDetectImmediately){
+            log("iAP immediate Detect TX="+hex(IapWire.detection,0,IapWire.detection.size))
+            synchronized(writeLock){output.write(IapWire.detection);output.flush()}
+        }
         val direct=if(allowDirectSyn){
             val prefix=IapWire.exact(input,2);input.unread(prefix)
             firstByteSeen=true
