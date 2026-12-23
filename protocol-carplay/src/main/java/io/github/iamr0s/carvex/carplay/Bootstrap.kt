@@ -4,6 +4,10 @@ import io.github.iamr0s.carvex.sessioncore.*
 import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.ParcelUuid
 import android.net.*
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
@@ -115,6 +119,81 @@ object Bootstrap {
     private const val MAX_BOOTSTRAP_LINK_RESTARTS=2
     private class BootstrapLinkRestart(cause:Throwable?=null):IllegalStateException(
         "iAP link changed during bootstrap",cause)
+    private data class BluetoothUuidDiscovery(
+        val uuids:Set<java.util.UUID>?,
+        val requestStarted:Boolean,
+        val broadcastReceived:Boolean,
+    )
+
+    /**
+     * Ask Android's Bluetooth stack to perform remote SDP discovery before choosing
+     * the RFCOMM service. ACTION_UUID may contain a cached fallback on Android
+     * when SDP fails or takes too long, so this is not proof of a fresh full SDP record.
+     */
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private suspend fun discoverBluetoothUuids(
+        context:Context,
+        device:BluetoothDevice,
+        log:(String)->Unit,
+    ):BluetoothUuidDiscovery {
+        val cached=device.uuids?.mapTo(linkedSetOf()){it.uuid}
+        val requestStarted=java.util.concurrent.atomic.AtomicBoolean(false)
+        val result=withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<Set<java.util.UUID>?> { continuation ->
+                val registered=java.util.concurrent.atomic.AtomicBoolean(false)
+                val receiver=object:BroadcastReceiver(){
+                    override fun onReceive(receiverContext:Context?,intent:Intent?){
+                        if(intent?.action!=BluetoothDevice.ACTION_UUID)return
+                        val remote=intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                        if(remote?.address!=device.address)return
+                        val values=intent.getParcelableArrayExtra(BluetoothDevice.EXTRA_UUID)
+                            ?.mapNotNull{(it as? ParcelUuid)?.uuid}
+                            ?.toSet() ?: emptySet()
+                        if(continuation.isActive){
+                            if(registered.compareAndSet(true,false))
+                                runCatching{context.unregisterReceiver(this)}
+                            continuation.resume(values)
+                        }
+                    }
+                }
+                fun unregister(){
+                    if(registered.compareAndSet(true,false))
+                        runCatching{context.unregisterReceiver(receiver)}
+                }
+                try{
+                    val filter=IntentFilter(BluetoothDevice.ACTION_UUID)
+                    if(Build.VERSION.SDK_INT>=33)
+                        context.registerReceiver(receiver,filter,Context.RECEIVER_EXPORTED)
+                    else
+                        context.registerReceiver(receiver,filter)
+                    registered.set(true)
+                    continuation.invokeOnCancellation{unregister()}
+                    val started=if(Build.VERSION.SDK_INT>=37)
+                        device.fetchUuids(BluetoothDevice.TRANSPORT_BREDR)
+                    else
+                        device.fetchUuidsWithSdp()
+                    requestStarted.set(started)
+                    if(!started){
+                        unregister()
+                        if(continuation.isActive)continuation.resume(null)
+                    }
+                }catch(t:Throwable){
+                    unregister()
+                    if(continuation.isActive)continuation.resume(null)
+                    log("Bluetooth SDP request setup failed: "+t.javaClass.simpleName+" "+(t.message?:""))
+                }
+            }
+        }
+        val received=result!=null
+        if(!received)log("Bluetooth SDP result unavailable within 12s or request not started; falling back to platform UUID cache")
+        return BluetoothUuidDiscovery(
+            uuids=result?:cached,
+            requestStarted=requestStarted.get(),
+            broadcastReceived=received,
+        )
+    }
+
     @SuppressLint("MissingPermission")
     fun devices(context:Context):List<Device> {
         val adapter=context.getSystemService(BluetoothManager::class.java).adapter?:return emptyList()
@@ -129,9 +208,18 @@ object Bootstrap {
         fun trace(direction:String,transaction:String,outcome:String,detail:String?=null)=
             log(ProtocolTrace.event("BLUETOOTH","RFCOMM",direction,transaction,outcome,detail))
         val bonded=device.bondState==BluetoothDevice.BOND_BONDED
-        val servicePlan=WiapBluetoothPolicy.plan(device.uuids?.map{it.uuid},o.listen)
-        log("Bluetooth target paired="+bonded+" uuidSource=platform_cache observation="+servicePlan.observation+
-            " uuidCount="+servicePlan.cachedUuidCount+" freshness=unverified fullSdp=unavailable")
+        val uuidDiscovery=discoverBluetoothUuids(context,device,log)
+        val servicePlan=WiapBluetoothPolicy.plan(uuidDiscovery.uuids,o.listen)
+        val uuidSource=when{
+            uuidDiscovery.broadcastReceived->"action_uuid_broadcast"
+            uuidDiscovery.requestStarted->"platform_cache_after_sdp_timeout"
+            else->"platform_cache_after_sdp_request_failure"
+        }
+        log("Bluetooth target paired="+bonded+" uuidSource="+uuidSource+
+            " sdpRequestStarted="+uuidDiscovery.requestStarted+
+            " actionUuidReceived="+uuidDiscovery.broadcastReceived+
+            " resultMayBeCached=true observation="+servicePlan.observation+
+            " uuidCount="+servicePlan.cachedUuidCount+" fullSdpAttributes=unavailable")
         return coroutineScope {
             // 只注册普通手机 WiAP 角色；Sink 是固件的替代角色，不是额外兼容监听。
             // 公共 SDK 的两个 listener 仍是独立 channel，也不能自定义 SDP profile 属性。
