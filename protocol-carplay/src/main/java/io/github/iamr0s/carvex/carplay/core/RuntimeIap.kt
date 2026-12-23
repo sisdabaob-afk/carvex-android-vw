@@ -66,7 +66,7 @@ class RuntimeIap(private val emit:(ByteArray)->Boolean,private val log:(String)-
             if(!emit(b.copyOfRange(off,off+len)))throw IOException("Runtime iAP outbound queue full or closed")
         }
     }
-    private val link=IapLink(input,output,log,::fail)
+    private val link=IapLink(input,output,log,::fail,activeDetection=true)
     @Synchronized private fun transition(next:RuntimeIapState){
         if(closed.get()&&next!=RuntimeIapState.CLOSED)return
         if(degraded.get()&&next!=RuntimeIapState.DEGRADED&&next!=RuntimeIapState.CLOSED)return
