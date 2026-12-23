@@ -42,7 +42,9 @@ class IapLink(input:InputStream, private val output:OutputStream,
               /** 打开后等对端开口的时限；到点仍无任何字节就发一次 Detect（指南 §3.3 的 T_first_byte）。 */
               private val firstByteTimeoutMs:Int=2000,
               /** 首字节时限之后等首个 SYN 的时限；到期还没有 SYN 就判 NO_SYN 并拆链（T_detect）。 */
-              private val detectTimeoutMs:Int=5000):AutoCloseable {
+              private val detectTimeoutMs:Int=5000,
+              /** Runtime Bluetooth mode mirrors the observed iPhone initiator: send Detection immediately after RFCOMM opens. */
+              private val activeDetection:Boolean=false):AutoCloseable {
     /** EAK body is a list of received PSNs; missing PSNs are derived locally. */
     enum class EakSchema { UNSUPPORTED, EAK_RECEIVED_LIST_V1 }
     enum class SynchronizationSchema { LINK_SYNC_V1_RELIABLE, LINK_SYNC_V1_IMMEDIATE_ACK }
@@ -325,7 +327,51 @@ class IapLink(input:InputStream, private val output:OutputStream,
     }
     fun start(allowDirectSyn:Boolean=false, detectOnIdle:Boolean=true) {
         check(started.compareAndSet(false,true)){"iAP link already started"}
-        armHandshakeDeadlines(detectOnIdle)
+        armHandshakeDeadlines(detectOnIdle&&!activeDetection)
+        if(activeDetection){
+            // Match the observed successful iPhone session: the phone sends
+            // FF 55 02 00 EE 10 first, then waits for the accessory SYN.
+            synchronized(writeLock){output.write(IapWire.detection);output.flush()}
+            log("iAP detection TX="+hex(IapWire.detection,0,IapWire.detection.size)+" mode=active-phone")
+            try{synchronized(syncLock){exchangeSynchronization(false)}}
+            catch(t:Throwable){failLink(t);throw error?:t}
+            reader=Thread({
+                try {
+                    while(!closed.get()){
+                        if(resyncRequested.getAndSet(false)){
+                            log("iAP link restart requested; re-synchronizing on the same socket")
+                            try{synchronized(syncLock){exchangeSynchronization(true)}}
+                            finally{resyncRequested.set(false);resyncLatch?.countDown();resyncLatch=null}
+                            continue
+                        }
+                        val frame=frames.read(localMaxRxFrameBytes)
+                        if(negotiatedControlSession==null){
+                            try{synchronized(syncLock){exchangeSynchronization(true,frame)}}
+                            finally{resyncRequested.set(false);resyncLatch?.countDown();resyncLatch=null}
+                            continue
+                        }
+                        if(frame.flags==0x10){handleBareRst(frame);continue}
+                        if(frame.flags and 0x80!=0&&frame.session==0){
+                            val previous=peerSyn
+                            if(previous!=null&&frame.flags==previous.flags&&frame.seq==previous.seq&&
+                                frame.ack==previous.ack&&frame.payload.contentEquals(previous.payload)){
+                                write(checkNotNull(localSynAck));continue
+                            }
+                            if(frame.flags==0xc0&&localSynAck!=null){
+                                write(IapWire.Frame(0xc0,sendSeq,frame.seq,0,localSynAck!!.payload))
+                                continue
+                            }
+                            require(frame.flags==0x80){"SYNC_RENEGOTIATION_REQUIRED"}
+                            try{synchronized(syncLock){exchangeSynchronization(true,frame)}}
+                            finally{resyncRequested.set(false);resyncLatch?.countDown();resyncLatch=null}
+                            continue
+                        }
+                        receive(frame)
+                    }
+                }catch(t:Throwable){resyncLatch?.countDown();resyncLatch=null;failLink(t)}
+            },"iap-reader").apply{isDaemon=true;start()}
+            return
+        }
         val direct=if(allowDirectSyn){
             val prefix=IapWire.exact(input,2);input.unread(prefix)
             firstByteSeen=true
