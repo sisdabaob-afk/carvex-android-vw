@@ -44,6 +44,10 @@ class RuntimeIapTest {
                 assertTrue(states.isEmpty()) // No guessed readiness before actual data.
                 val data=(if(detection)IapWire.detection else byteArrayOf())+syn()
                 for(b in data)assertTrue(runtime.accept(byteArrayOf(b)))
+                // RuntimeIap uses the observed active-phone role: it always sends
+                // Detection after the stream starts. If the simulated accessory also
+                // sends Detection, the frame reader answers with a second Detection.
+                assertArrayEquals(IapWire.detection,IapWire.exact(carInput,6))
                 if(detection)assertArrayEquals(IapWire.detection,IapWire.exact(carInput,6))
                 val response=IapWire.read(carInput)
                 assertEquals(0xc0,response.flags);assertEquals(30,response.ack)
@@ -132,8 +136,14 @@ class RuntimeIapTest {
         private var seq=30
         private var hostSeq=0
         val runtime=RuntimeIap({bytes->
-            val frame=IapWire.read(ByteArrayInputStream(bytes))
-            emitted.add(frame);output.offer(frame)
+            // Detection is a raw six-byte preamble, not an iAP framed packet.
+            // The fixture models the accessory side, so consume it without trying
+            // to decode it as a frame; only SYN/ACK and subsequent frames enter output.
+            if(!bytes.contentEquals(IapWire.detection)){
+                val frame=IapWire.read(ByteArrayInputStream(bytes))
+                emitted.add(frame);output.offer(frame)
+            }
+            true
         },{logs.add(it)},{state->
             states.add(state)
             publicationOrder.add("state="+state)
