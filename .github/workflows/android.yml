@@ -104,7 +104,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  # 一个 flavor 一个 job：各自拿到独立的 runner 和 4 个核，五个品牌真并行。
+  # 仅构建 Xiaomi flavor；目标设备限定为 Redmi Turbo 5 Max。
   # 单 job 里也能并行（--parallel，且开启 configuration cache 后同一 subproject 内的
   # 任务也会并行），但并行度受这台 runner 的核数限制，五个 flavor 的 lint 与 R8 打包
   # 仍然要排队；拆成独立 job 才拿得到额外的核。
@@ -113,15 +113,10 @@ jobs:
     timeout-minutes: 35
     name: apk (${{ matrix.brand }})
     strategy:
-      # 一个品牌失败不取消其它品牌，便于一次看全所有问题。
       fail-fast: false
       matrix:
         include:
           - brand: xiaomi
-          - brand: oppo
-          - brand: vivo
-          - brand: samsung
-          - brand: honor
     env:
       BUILD_NUMBER: ${{ github.run_number }}
       COMMIT_SHA: ${{ github.sha }}
@@ -243,7 +238,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  # 汇总：把五个 job 的 APK 合到一处，按 flavor 打 zip、算校验和、拼元数据、发预发布版本。
+  # 汇总：打包唯一目标 Xiaomi APK、校验和及元数据。
   publish:
     needs: [protocol-tests, apk]
     # 只在 push 到 main / 手动触发时发布：PR（尤其来自 fork 的 PR）拿不到 contents: write，
@@ -267,16 +262,16 @@ jobs:
           shopt -s nullglob
           cd artifacts
           APKS=(*.apk)
-          if [[ ${#APKS[@]} -ne 5 ]]; then
-            echo "应有 5 个品牌的 APK，实际 ${#APKS[@]} 个：${APKS[*]:-<none>}" >&2
+          if [[ ${#APKS[@]} -ne 1 ]]; then
+            echo "应有 1 个 Xiaomi APK，实际 ${#APKS[@]} 个：${APKS[*]:-<none>}" >&2
             exit 1
           fi
           cat build-info-*.txt > build-info.txt
           # 版本号从 APK 文件名派生（CarVex_xiaomi_release_20003.apk -> 20003），
-          # 与散装 APK 用同一套命名：CarVex_all_flavors_release_<version>.zip。
+          # 与散装 APK 使用 Xiaomi 专属命名。
           VERSION="$(basename "${APKS[0]}" .apk)"
           VERSION="${VERSION##*_}"
-          BUNDLE="CarVex_all_flavors_release_${VERSION}.zip"
+          BUNDLE="CarVex_xiaomi_release_${VERSION}.zip"
           zip -q "$BUNDLE" "${APKS[@]}" build-info.txt
           sha256sum *.apk "$BUNDLE" > SHA256SUMS
           {
@@ -284,7 +279,7 @@ jobs:
             echo ''
             cat build-info.txt
             echo ''
-            echo "五个品牌的 APK 同时打包在 \`${BUNDLE}\` 中。"
+            echo "Xiaomi APK 已打包为 \`${BUNDLE}\`。"
           } >> "$GITHUB_STEP_SUMMARY"
           ls -lh
       - name: Publish downloadable experimental build
