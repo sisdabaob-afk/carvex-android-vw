@@ -1092,9 +1092,12 @@ object Bootstrap {
             val active=cm.activeNetwork
             val caps=active?.let{cm.getNetworkCapabilities(it)}
             if(active!=null&&caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)){
-                val current=(caps.transportInfo as? android.net.wifi.WifiInfo)?.ssid?.trim('"')
+                val wifiInfo=caps.transportInfo as? android.net.wifi.WifiInfo
+                val current=wifiInfo?.ssid?.trim('"')
+                val frequency=wifiInfo?.frequency?:0
+                val isFiveGhz=frequency in 4900..5924
                 val properties=cm.getLinkProperties(active)
-                if(!current.isNullOrEmpty()&&current==b.ssid&&properties!=null&&
+                if(!current.isNullOrEmpty()&&current==b.ssid&&isFiveGhz&&properties!=null&&
                     NetworkLinkReadiness.isReady(properties.interfaceName,properties.linkAddresses.map{it.address})){
                     val monitoring=java.util.concurrent.atomic.AtomicBoolean(true)
                     val monitor=object:ConnectivityManager.NetworkCallback(){
@@ -1123,9 +1126,19 @@ object Bootstrap {
         }.onFailure{
             log("Wi-Fi reuse check failed: "+it.javaClass.simpleName)}
         if(stopped.get()||!cont.isActive)return@suspendCancellableCoroutine
-        val spec=WifiNetworkSpecifier.Builder().setSsid(b.ssid).apply{
+        val specBuilder=WifiNetworkSpecifier.Builder().setSsid(b.ssid).apply{
             when(b.security){0->Unit;2,3->setWpa2Passphrase(b.password);4->setWpa3Passphrase(b.password)}
-        }.build()
+        }
+        // The VW CarPlay radio advertises its dedicated 5 GHz SSID. On Android 12+
+        // constrain the request to that band so the system cannot satisfy it via a
+        // same-name 2.4 GHz BSS or silently reuse a lower-band association.
+        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S){
+            specBuilder.setBand(android.net.wifi.ScanResult.WIFI_BAND_5_GHZ)
+        }
+        log("Wi-Fi request: security="+b.security+" band="+
+            (if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S)"5GHz" else "SSID-only")+
+            " passphraseLength="+b.password.toByteArray(Charsets.UTF_8).size)
+        val spec=specBuilder.build()
         val request=NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).setNetworkSpecifier(spec).build()
         val callback=object:ConnectivityManager.NetworkCallback(){
@@ -1147,7 +1160,13 @@ object Bootstrap {
                 log("Wi-Fi available; waiting for link properties")
             }
             override fun onCapabilitiesChanged(network:Network,c:NetworkCapabilities){
-                if(network==selected)log("Wi-Fi capabilities: internet="+c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)+" restricted="+!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED))
+                if(network==selected){
+                    val info=c.transportInfo as? android.net.wifi.WifiInfo
+                    log("Wi-Fi capabilities: internet="+c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)+
+                        " restricted="+!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)+
+                        " frequencyMhz="+(info?.frequency?:-1)+
+                        " securityType="+(if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S)info?.currentSecurityType?:-1 else -1))
+                }
             }
             override fun onLinkPropertiesChanged(network:Network,p:LinkProperties){if(network==selected){
                 properties=p
@@ -1160,7 +1179,13 @@ object Bootstrap {
                 // Do not stop a live attempt on VPN/policy changes; actual socket I/O decides.
                 ready()
             }
-            override fun onUnavailable(){if(!stopped.get())reject(java.io.IOException("Wi-Fi request unavailable"))}
+            override fun onUnavailable(){
+                if(!stopped.get()){
+                    log("Wi-Fi request unavailable: security="+b.security+" requestedBand="+
+                        (if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S)"5GHz" else "unspecified"))
+                    reject(java.io.IOException("Wi-Fi request unavailable"))
+                }
+            }
             override fun onLost(network:Network){if(!stopped.get()&&network==selected){
                 val error=java.io.IOException("Wi-Fi lost")
                 if(delivered)onFailure(error)else reject(error)

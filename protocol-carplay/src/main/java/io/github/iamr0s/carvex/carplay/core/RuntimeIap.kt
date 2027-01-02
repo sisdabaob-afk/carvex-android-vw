@@ -66,7 +66,9 @@ class RuntimeIap(private val emit:(ByteArray)->Boolean,private val log:(String)-
             if(!emit(b.copyOfRange(off,off+len)))throw IOException("Runtime iAP outbound queue full or closed")
         }
     }
-    private val link=IapLink(input,output,log,::fail,activeDetection=true)
+    // HyperCar 0.1.0.727 starts the RFCOMM iAP2 engine in passive mode:
+    // do not send Detect immediately; retain the normal first-byte safety deadline.
+    private val link=IapLink(input,output,log,::fail,activeDetection=false)
     @Synchronized private fun transition(next:RuntimeIapState){
         if(closed.get()&&next!=RuntimeIapState.CLOSED)return
         if(degraded.get()&&next!=RuntimeIapState.DEGRADED&&next!=RuntimeIapState.CLOSED)return
