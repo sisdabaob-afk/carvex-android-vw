@@ -66,9 +66,9 @@ class RuntimeIap(private val emit:(ByteArray)->Boolean,private val log:(String)-
             if(!emit(b.copyOfRange(off,off+len)))throw IOException("Runtime iAP outbound queue full or closed")
         }
     }
-    // Match HyperCar 0.1.0.727 Bluetooth startup: stay passive for the peer's first iAP2 bytes,
-    // then use the measured ~510 ms iPhone Detect fallback only if the peer remains silent.
-    private val link=IapLink(input,output,log,::fail,firstByteTimeoutMs=510,activeDetection=false)
+    // HyperCar 0.1.0.727 starts the RFCOMM iAP2 engine in passive mode:
+    // do not send Detect immediately; retain the normal first-byte safety deadline.
+    private val link=IapLink(input,output,log,::fail,activeDetection=false)
     @Synchronized private fun transition(next:RuntimeIapState){
         if(closed.get()&&next!=RuntimeIapState.CLOSED)return
         if(degraded.get()&&next!=RuntimeIapState.DEGRADED&&next!=RuntimeIapState.CLOSED)return
